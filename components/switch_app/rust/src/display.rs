@@ -11,7 +11,7 @@ use embedded_graphics::{
     text::{Alignment, Baseline, Text, TextStyleBuilder},
 };
 
-use crate::app::{level_percent, LinkStatus, View};
+use crate::app::{level_percent, LinkStatus, Mode, View};
 
 /// Fixed-capacity string for formatting without an allocator.
 struct Buf<const N: usize> {
@@ -41,13 +41,15 @@ impl<const N: usize> Write for Buf<N> {
     }
 }
 
-fn status_text(status: LinkStatus) -> &'static str {
-    match status {
-        LinkStatus::NotCommissioned => "Pair me",
-        LinkStatus::NoBindings => "No bind",
-        LinkStatus::Connecting => "Linking",
-        LinkStatus::Online => "Online",
-        LinkStatus::Offline => "Offline",
+/// Header line: the link status, or the active mode once the light is reachable.
+fn header_text(view: &View) -> &'static str {
+    match (view.status, view.mode) {
+        (LinkStatus::NotCommissioned, _) => "Pair me",
+        (LinkStatus::NoBindings, _) => "No bind",
+        (LinkStatus::Connecting, _) => "Linking",
+        (LinkStatus::Offline, _) => "Offline",
+        (LinkStatus::Online, Mode::Brightness) => "Bright",
+        (LinkStatus::Online, Mode::White) => "White",
     }
 }
 
@@ -71,24 +73,29 @@ where
         let _ = write!(big, "{secs}");
         "Reset in"
     } else {
-        match (view.level, view.on) {
-            (None, _) => big.write_str("--").ok(),
-            (Some(_), false) => big.write_str("OFF").ok(),
-            (Some(level), true) => write!(big, "{}%", level_percent(level)).ok(),
+        match (view.mode, view.level, view.on, view.kelvin) {
+            (Mode::Brightness, None, _, _) | (Mode::White, _, _, None) => big.write_str("--").ok(),
+            (Mode::Brightness, Some(_), false, _) => big.write_str("OFF").ok(),
+            (Mode::Brightness, Some(level), true, _) => write!(big, "{}%", level_percent(level)).ok(),
+            (Mode::White, _, _, Some(kelvin)) => write!(big, "{kelvin}K").ok(),
         };
-        status_text(view.status)
+        header_text(view)
     };
 
     Text::with_text_style(header, Point::new(center_x, 0), small, centered).draw(target)?;
     Text::with_text_style(big.as_str(), Point::new(center_x, 13), large, centered).draw(target)?;
 
-    // Brightness bar along the bottom edge.
+    // Bar along the bottom edge: brightness, or warm (left) to cool (right).
     let bar_top = size.height as i32 - 10;
     let outline = Rectangle::new(Point::new(0, bar_top), Size::new(size.width, 10));
     outline.into_styled(PrimitiveStyle::with_stroke(fg, 1)).draw(target)?;
-    if let (Some(level), true, None) = (view.level, view.on, view.reset_countdown) {
+    let percent = match view.mode {
+        Mode::Brightness => view.level.filter(|_| view.on).map(level_percent),
+        Mode::White => view.coolness,
+    };
+    if let (Some(percent), None) = (percent, view.reset_countdown) {
         let inner = size.width.saturating_sub(4);
-        let fill = inner * level_percent(level) as u32 / 100;
+        let fill = inner * percent as u32 / 100;
         if fill > 0 {
             Rectangle::new(Point::new(2, bar_top + 2), Size::new(fill, 6))
                 .into_styled(PrimitiveStyle::with_fill(fg))
@@ -112,7 +119,16 @@ mod tests {
     }
 
     fn view() -> View {
-        View { status: LinkStatus::Online, level: Some(127), on: true, reset_countdown: None, inverted: false }
+        View {
+            status: LinkStatus::Online,
+            mode: Mode::Brightness,
+            level: Some(127),
+            on: true,
+            kelvin: Some(2700),
+            coolness: Some(40),
+            reset_countdown: None,
+            inverted: false,
+        }
     }
 
     #[test]
@@ -122,6 +138,8 @@ mod tests {
         draw(View { on: false, ..view() });
         draw(View { reset_countdown: Some(3), ..view() });
         draw(View { inverted: true, status: LinkStatus::NotCommissioned, ..view() });
+        draw(View { mode: Mode::White, ..view() });
+        draw(View { mode: Mode::White, kelvin: None, coolness: None, ..view() });
     }
 
     #[test]
@@ -131,5 +149,13 @@ mod tests {
         // Inside the bar: lit at full brightness, dark at 50 % near the right end.
         assert_eq!(full.get_pixel(Point::new(58, 60)), Some(BinaryColor::On));
         assert_eq!(half.get_pixel(Point::new(58, 60)), Some(BinaryColor::Off));
+    }
+
+    #[test]
+    fn white_mode_bar_reflects_coolness() {
+        let coolest = draw(View { mode: Mode::White, coolness: Some(100), ..view() });
+        let warmest = draw(View { mode: Mode::White, coolness: Some(0), ..view() });
+        assert_eq!(coolest.get_pixel(Point::new(58, 60)), Some(BinaryColor::On));
+        assert_eq!(warmest.get_pixel(Point::new(5, 60)), Some(BinaryColor::Off));
     }
 }

@@ -1,7 +1,8 @@
 /*
  * Matter dimmer switch over Thread for ESP32-H2.
  *
- * Endpoint 1 is a Dimmer Switch (OnOff/LevelControl clients + Binding server).
+ * Endpoint 1 is a Color Dimmer Switch (OnOff/LevelControl/ColorControl clients +
+ * Binding server).
  * Application logic (buttons, display) is in Rust, see components/switch_app.
  */
 
@@ -89,12 +90,12 @@ extern "C" void app_main()
     node_t *node = node::create(&node_config, app_attribute_update_cb, app_identification_cb);
     ABORT_APP_ON_FAILURE(node != nullptr, ESP_LOGE(TAG, "Failed to create Matter node"));
 
-    dimmer_switch::config_t switch_config;
-    endpoint_t *endpoint = dimmer_switch::create(node, &switch_config, ENDPOINT_FLAG_NONE, nullptr);
-    ABORT_APP_ON_FAILURE(endpoint != nullptr, ESP_LOGE(TAG, "Failed to create dimmer switch endpoint"));
+    color_dimmer_switch::config_t switch_config;
+    endpoint_t *endpoint = color_dimmer_switch::create(node, &switch_config, ENDPOINT_FLAG_NONE, nullptr);
+    ABORT_APP_ON_FAILURE(endpoint != nullptr, ESP_LOGE(TAG, "Failed to create color dimmer switch endpoint"));
 
     uint16_t switch_endpoint_id = endpoint::get_id(endpoint);
-    ESP_LOGI(TAG, "Dimmer switch created with endpoint_id %d", switch_endpoint_id);
+    ESP_LOGI(TAG, "Color dimmer switch created with endpoint_id %d", switch_endpoint_id);
     matter_glue_init(switch_endpoint_id);
 
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD

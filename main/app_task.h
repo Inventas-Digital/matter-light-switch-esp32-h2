@@ -15,6 +15,9 @@ void app_task_start(void);
 
 void app_task_post_level(bool valid, uint8_t level);
 void app_task_post_onoff(bool on);
+void app_task_post_color_temp(bool valid, uint16_t mireds);
+void app_task_post_color_temp_min(uint16_t mireds);
+void app_task_post_color_temp_max(uint16_t mireds);
 void app_task_post_status(uint8_t status);
 void app_task_post_identify(bool active);
 

@@ -1,7 +1,8 @@
 /*
  * Matter side of the switch:
- *  - hal_send_*(): LevelControl commands to every bound light (via the binding table)
- *  - subscriptions to OnOff/CurrentLevel on every bound light, forwarded to the app task
+ *  - hal_send_*(): LevelControl / ColorControl commands to every bound light (via the binding table)
+ *  - subscriptions to OnOff, CurrentLevel and color temperature on every bound light,
+ *    forwarded to the app task
  *  - link status reporting for the display
  */
 
@@ -32,6 +33,7 @@ namespace {
 
 constexpr size_t kMaxLights = 4;
 constexpr size_t kMaxEndpointsPerLight = 2;
+constexpr size_t kPathsPerEndpoint = 5;
 constexpr uint16_t kMaxIntervalCeilingS = 60;
 constexpr System::Clock::Seconds32 kRefreshPeriod(15);
 
@@ -147,6 +149,14 @@ private:
             EndpointId ep = mTarget.endpoints[i];
             mPaths[path_count++] = AttributePathParams(ep, OnOff::Id, OnOff::Attributes::OnOff::Id);
             mPaths[path_count++] = AttributePathParams(ep, LevelControl::Id, LevelControl::Attributes::CurrentLevel::Id);
+            // Lights without color temperature support answer these paths with an error status;
+            // the subscription itself still succeeds.
+            mPaths[path_count++] =
+                AttributePathParams(ep, ColorControl::Id, ColorControl::Attributes::ColorTemperatureMireds::Id);
+            mPaths[path_count++] =
+                AttributePathParams(ep, ColorControl::Id, ColorControl::Attributes::ColorTempPhysicalMinMireds::Id);
+            mPaths[path_count++] =
+                AttributePathParams(ep, ColorControl::Id, ColorControl::Attributes::ColorTempPhysicalMaxMireds::Id);
         }
 
         ReadPrepareParams params(session);
@@ -183,6 +193,10 @@ private:
         if (data == nullptr) {
             ESP_LOGW(TAG, "Attribute 0x%" PRIx32 "/0x%" PRIx32 " error status 0x%x", path.mClusterId, path.mAttributeId,
                      to_underlying(status.mStatus));
+            if (path.mClusterId == ColorControl::Id &&
+                path.mAttributeId == ColorControl::Attributes::ColorTemperatureMireds::Id) {
+                app_task_post_color_temp(false, 0);
+            }
             return;
         }
         if (path.mClusterId == OnOff::Id && path.mAttributeId == OnOff::Attributes::OnOff::Id) {
@@ -197,6 +211,27 @@ private:
             if (DataModel::Decode(*data, level) == CHIP_NO_ERROR) {
                 ESP_LOGI(TAG, "Light ep%u CurrentLevel=%d", path.mEndpointId, level.IsNull() ? -1 : level.Value());
                 app_task_post_level(!level.IsNull(), level.ValueOr(0));
+            }
+        } else if (path.mClusterId == ColorControl::Id) {
+            uint16_t mireds;
+            if (DataModel::Decode(*data, mireds) != CHIP_NO_ERROR) {
+                return;
+            }
+            switch (path.mAttributeId) {
+            case ColorControl::Attributes::ColorTemperatureMireds::Id:
+                ESP_LOGI(TAG, "Light ep%u ColorTemperatureMireds=%u", path.mEndpointId, mireds);
+                app_task_post_color_temp(true, mireds);
+                break;
+            case ColorControl::Attributes::ColorTempPhysicalMinMireds::Id:
+                ESP_LOGI(TAG, "Light ep%u ColorTempPhysicalMinMireds=%u", path.mEndpointId, mireds);
+                app_task_post_color_temp_min(mireds);
+                break;
+            case ColorControl::Attributes::ColorTempPhysicalMaxMireds::Id:
+                ESP_LOGI(TAG, "Light ep%u ColorTempPhysicalMaxMireds=%u", path.mEndpointId, mireds);
+                app_task_post_color_temp_max(mireds);
+                break;
+            default:
+                break;
             }
         }
     }
@@ -233,7 +268,7 @@ private:
 
     Target mTarget;
     State mState = State::kIdle;
-    AttributePathParams mPaths[kMaxEndpointsPerLight * 2];
+    AttributePathParams mPaths[kMaxEndpointsPerLight * kPathsPerEndpoint];
     Platform::UniquePtr<ReadClient> mClient;
     chip::Callback::Callback<OnDeviceConnected> mOnConnected;
     chip::Callback::Callback<OnDeviceConnectionFailure> mOnFailure;
@@ -248,7 +283,8 @@ size_t collect_targets(Target (&targets)[kMaxLights])
         if (entry.type != Binding::MATTER_UNICAST_BINDING || entry.local != g_switch_endpoint) {
             continue;
         }
-        if (entry.clusterId.has_value() && *entry.clusterId != OnOff::Id && *entry.clusterId != LevelControl::Id) {
+        if (entry.clusterId.has_value() && *entry.clusterId != OnOff::Id && *entry.clusterId != LevelControl::Id &&
+            *entry.clusterId != ColorControl::Id) {
             continue;
         }
         Target candidate;
@@ -320,7 +356,7 @@ void periodic_refresh(System::Layer *layer, void *)
 }
 
 /* ---------------------------------------------------------------------------
- * Commands to bound lights
+ * Commands to bound lights (LevelControl and ColorControl)
  *
  * The command parameters are packed into request_handle_t::request_data so that
  * no allocation has to outlive the asynchronous binding/CASE flow:
@@ -333,18 +369,49 @@ uint32_t pack(uint8_t dir, uint8_t amount, uint16_t transition)
 }
 
 template <typename F>
-void with_level_command(const client::request_handle_t *req, F &&send)
+void with_command(const client::request_handle_t *req, F &&send)
 {
     const uint32_t packed = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(req->request_data));
     const bool up = (packed & 0xFF) == SWITCH_DIR_UP;
     const uint8_t amount = (packed >> 8) & 0xFF;
+    const uint16_t transition = static_cast<uint16_t>(packed >> 16);
+
+    if (req->command_path.mClusterId == ColorControl::Id) {
+        // "Up" on the switch means cooler, i.e. fewer mireds, which is the cluster's "down".
+        // Min/max 0 = limited by the light's physical range.
+        switch (req->command_path.mCommandId) {
+        case ColorControl::Commands::StepColorTemperature::Id: {
+            ColorControl::Commands::StepColorTemperature::Type cmd;
+            cmd.stepMode = up ? ColorControl::StepModeEnum::kDown : ColorControl::StepModeEnum::kUp;
+            cmd.stepSize = amount;
+            cmd.transitionTime = transition;
+            send(DataModel::EncodableType<decltype(cmd)>(cmd));
+            break;
+        }
+        case ColorControl::Commands::MoveColorTemperature::Id: {
+            ColorControl::Commands::MoveColorTemperature::Type cmd;
+            cmd.moveMode = up ? ColorControl::MoveModeEnum::kDown : ColorControl::MoveModeEnum::kUp;
+            cmd.rate = amount;
+            send(DataModel::EncodableType<decltype(cmd)>(cmd));
+            break;
+        }
+        case ColorControl::Commands::StopMoveStep::Id: {
+            ColorControl::Commands::StopMoveStep::Type cmd;
+            send(DataModel::EncodableType<decltype(cmd)>(cmd));
+            break;
+        }
+        default:
+            ESP_LOGW(TAG, "Unsupported ColorControl command 0x%" PRIx32, req->command_path.mCommandId);
+        }
+        return;
+    }
 
     switch (req->command_path.mCommandId) {
     case LevelControl::Commands::StepWithOnOff::Id: {
         LevelControl::Commands::StepWithOnOff::Type cmd;
         cmd.stepMode = up ? LevelControl::StepModeEnum::kUp : LevelControl::StepModeEnum::kDown;
         cmd.stepSize = amount;
-        cmd.transitionTime.SetNonNull(static_cast<uint16_t>(packed >> 16));
+        cmd.transitionTime.SetNonNull(transition);
         send(DataModel::EncodableType<decltype(cmd)>(cmd));
         break;
     }
@@ -376,12 +443,18 @@ void on_command_failure(void *, CHIP_ERROR error)
     ESP_LOGW(TAG, "Command failed: %" CHIP_ERROR_FORMAT, error.Format());
 }
 
+bool is_switch_command(const client::request_handle_t *req)
+{
+    return req->type == client::INVOKE_CMD &&
+        (req->command_path.mClusterId == LevelControl::Id || req->command_path.mClusterId == ColorControl::Id);
+}
+
 void on_unicast_request(client::peer_device_t *peer, client::request_handle_t *req, void *)
 {
-    if (req->type != client::INVOKE_CMD || req->command_path.mClusterId != LevelControl::Id) {
+    if (!is_switch_command(req)) {
         return;
     }
-    with_level_command(req, [&](const DataModel::EncodableToTLV &encodable) {
+    with_command(req, [&](const DataModel::EncodableToTLV &encodable) {
         client::interaction::invoke::send_request(nullptr, peer, req->command_path, encodable, on_command_success,
                                                   on_command_failure, NullOptional);
     });
@@ -389,19 +462,19 @@ void on_unicast_request(client::peer_device_t *peer, client::request_handle_t *r
 
 void on_group_request(uint8_t fabric_index, client::request_handle_t *req, void *)
 {
-    if (req->type != client::INVOKE_CMD || req->command_path.mClusterId != LevelControl::Id) {
+    if (!is_switch_command(req)) {
         return;
     }
-    with_level_command(req, [&](const DataModel::EncodableToTLV &encodable) {
+    with_command(req, [&](const DataModel::EncodableToTLV &encodable) {
         client::interaction::invoke::send_group_request(fabric_index, req->command_path, encodable);
     });
 }
 
-void send_level_command(CommandId command, uint32_t packed)
+void send_command(ClusterId cluster, CommandId command, uint32_t packed)
 {
     client::request_handle_t req;
     req.type = client::INVOKE_CMD;
-    req.command_path = {0, 0, LevelControl::Id, command, CommandPathFlags::kEndpointIdValid};
+    req.command_path = {0, 0, cluster, command, CommandPathFlags::kEndpointIdValid};
     req.request_data = reinterpret_cast<void *>(static_cast<uintptr_t>(packed));
 
     lock::ScopedChipStackLock lock(portMAX_DELAY);
@@ -467,17 +540,33 @@ void matter_glue_start_periodic()
 
 extern "C" void hal_send_step(uint8_t dir, uint8_t step_size, uint16_t transition_ds)
 {
-    send_level_command(LevelControl::Commands::StepWithOnOff::Id, pack(dir, step_size, transition_ds));
+    send_command(LevelControl::Id, LevelControl::Commands::StepWithOnOff::Id, pack(dir, step_size, transition_ds));
 }
 
 extern "C" void hal_send_move(uint8_t dir, uint8_t rate)
 {
-    send_level_command(LevelControl::Commands::MoveWithOnOff::Id, pack(dir, rate, 0));
+    send_command(LevelControl::Id, LevelControl::Commands::MoveWithOnOff::Id, pack(dir, rate, 0));
 }
 
 extern "C" void hal_send_stop(void)
 {
-    send_level_command(LevelControl::Commands::StopWithOnOff::Id, 0);
+    send_command(LevelControl::Id, LevelControl::Commands::StopWithOnOff::Id, 0);
+}
+
+extern "C" void hal_send_ct_step(uint8_t dir, uint8_t step_mireds, uint16_t transition_ds)
+{
+    send_command(ColorControl::Id, ColorControl::Commands::StepColorTemperature::Id,
+                 pack(dir, step_mireds, transition_ds));
+}
+
+extern "C" void hal_send_ct_move(uint8_t dir, uint8_t rate_mireds_per_s)
+{
+    send_command(ColorControl::Id, ColorControl::Commands::MoveColorTemperature::Id, pack(dir, rate_mireds_per_s, 0));
+}
+
+extern "C" void hal_send_ct_stop(void)
+{
+    send_command(ColorControl::Id, ColorControl::Commands::StopMoveStep::Id, 0);
 }
 
 extern "C" void hal_factory_reset(void)

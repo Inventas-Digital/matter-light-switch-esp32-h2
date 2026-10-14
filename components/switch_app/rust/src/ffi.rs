@@ -17,6 +17,9 @@ extern "C" {
     fn hal_send_step(dir: u8, step_size: u8, transition_ds: u16);
     fn hal_send_move(dir: u8, rate: u8);
     fn hal_send_stop();
+    fn hal_send_ct_step(dir: u8, step_mireds: u8, transition_ds: u16);
+    fn hal_send_ct_move(dir: u8, rate_mireds_per_s: u8);
+    fn hal_send_ct_stop();
     fn hal_factory_reset();
     fn hal_log(msg: *const u8, len: usize);
     fn hal_abort(msg: *const u8, len: usize) -> !;
@@ -45,6 +48,15 @@ impl Hal for FfiHal {
     }
     fn send_stop(&mut self) {
         unsafe { hal_send_stop() }
+    }
+    fn send_ct_step(&mut self, dir: Direction, step_mireds: u8, transition_ds: u16) {
+        unsafe { hal_send_ct_step(dir_code(dir), step_mireds, transition_ds) }
+    }
+    fn send_ct_move(&mut self, dir: Direction, rate_mireds_per_s: u8) {
+        unsafe { hal_send_ct_move(dir_code(dir), rate_mireds_per_s) }
+    }
+    fn send_ct_stop(&mut self) {
+        unsafe { hal_send_ct_stop() }
     }
     fn factory_reset(&mut self) {
         unsafe { hal_factory_reset() }
@@ -193,6 +205,16 @@ pub extern "C" fn switch_app_on_level(now_ms: u32, valid: bool, level: u8) {
 #[no_mangle]
 pub extern "C" fn switch_app_on_onoff(on: bool) {
     state().app.on_onoff(on);
+}
+
+#[no_mangle]
+pub extern "C" fn switch_app_on_color_temp(now_ms: u32, valid: bool, mireds: u16) {
+    state().app.on_color_temp(now_ms, valid.then_some(mireds));
+}
+
+#[no_mangle]
+pub extern "C" fn switch_app_on_color_temp_range(min_mireds: u16, max_mireds: u16) {
+    state().app.on_color_temp_range(min_mireds, max_mireds);
 }
 
 #[no_mangle]

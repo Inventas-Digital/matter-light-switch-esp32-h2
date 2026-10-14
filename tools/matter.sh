@@ -7,7 +7,7 @@
 #   tools/matter.sh light-endpoints        # show the light's endpoints/device types
 #   tools/matter.sh acl                    # allow the switch to control/read the light
 #   tools/matter.sh bind                   # bind switch endpoint 1 -> light endpoint
-#   tools/matter.sh read-light             # read OnOff + CurrentLevel from the light
+#   tools/matter.sh read-light             # read OnOff, CurrentLevel and color temperature
 #   tools/matter.sh unpair <node-id>
 #
 # Environment overrides: SWITCH_NODE (default 1), LIGHT_NODE (2), LIGHT_EP (1),
@@ -44,23 +44,29 @@ light-endpoints)
     ;;
 acl)
     # Writing the ACL replaces this fabric's entries, so keep the admin entry for chip-tool.
-    # Operate (3) on OnOff (6) and LevelControl (8) also grants View, which subscriptions need.
+    # Operate (3) on OnOff (6), LevelControl (8) and ColorControl (768) also grants View,
+    # which subscriptions need.
     chip-tool accesscontrol write acl "[
         {\"fabricIndex\": 1, \"privilege\": 5, \"authMode\": 2, \"subjects\": [$CONTROLLER_NODE], \"targets\": null},
         {\"fabricIndex\": 1, \"privilege\": 3, \"authMode\": 2, \"subjects\": [$SWITCH_NODE],
          \"targets\": [{\"cluster\": 6, \"endpoint\": $LIGHT_EP, \"deviceType\": null},
-                       {\"cluster\": 8, \"endpoint\": $LIGHT_EP, \"deviceType\": null}]}
+                       {\"cluster\": 8, \"endpoint\": $LIGHT_EP, \"deviceType\": null},
+                       {\"cluster\": 768, \"endpoint\": $LIGHT_EP, \"deviceType\": null}]}
     ]" "$LIGHT_NODE" 0
     ;;
 bind)
     chip-tool binding write binding "[
         {\"fabricIndex\": 1, \"node\": $LIGHT_NODE, \"endpoint\": $LIGHT_EP, \"cluster\": 6},
-        {\"fabricIndex\": 1, \"node\": $LIGHT_NODE, \"endpoint\": $LIGHT_EP, \"cluster\": 8}
+        {\"fabricIndex\": 1, \"node\": $LIGHT_NODE, \"endpoint\": $LIGHT_EP, \"cluster\": 8},
+        {\"fabricIndex\": 1, \"node\": $LIGHT_NODE, \"endpoint\": $LIGHT_EP, \"cluster\": 768}
     ]" "$SWITCH_NODE" "$SWITCH_EP"
     ;;
 read-light)
     chip-tool onoff read on-off "$LIGHT_NODE" "$LIGHT_EP"
     chip-tool levelcontrol read current-level "$LIGHT_NODE" "$LIGHT_EP"
+    chip-tool colorcontrol read color-temperature-mireds "$LIGHT_NODE" "$LIGHT_EP"
+    chip-tool colorcontrol read color-temp-physical-min-mireds "$LIGHT_NODE" "$LIGHT_EP"
+    chip-tool colorcontrol read color-temp-physical-max-mireds "$LIGHT_NODE" "$LIGHT_EP"
     ;;
 unpair)
     chip-tool pairing unpair "${2:?node id}"

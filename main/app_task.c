@@ -20,6 +20,9 @@ static const char *TAG = "app_task";
 typedef enum {
     EV_LEVEL,
     EV_ONOFF,
+    EV_COLOR_TEMP,
+    EV_COLOR_TEMP_MIN,
+    EV_COLOR_TEMP_MAX,
     EV_STATUS,
     EV_IDENTIFY,
 } app_event_type_t;
@@ -27,7 +30,7 @@ typedef enum {
 typedef struct {
     uint8_t type;
     uint8_t valid;
-    uint8_t value;
+    uint16_t value;
 } app_event_t;
 
 static QueueHandle_t s_queue;
@@ -40,7 +43,7 @@ static uint32_t now_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
-static void post(app_event_type_t type, bool valid, uint8_t value)
+static void post(app_event_type_t type, bool valid, uint16_t value)
 {
     app_event_t ev = {.type = type, .valid = valid, .value = value};
     if (xQueueSend(s_queue, &ev, 0) != pdTRUE) {
@@ -50,17 +53,34 @@ static void post(app_event_type_t type, bool valid, uint8_t value)
 
 void app_task_post_level(bool valid, uint8_t level) { post(EV_LEVEL, valid, level); }
 void app_task_post_onoff(bool on) { post(EV_ONOFF, true, on); }
+void app_task_post_color_temp(bool valid, uint16_t mireds) { post(EV_COLOR_TEMP, valid, mireds); }
+void app_task_post_color_temp_min(uint16_t mireds) { post(EV_COLOR_TEMP_MIN, true, mireds); }
+void app_task_post_color_temp_max(uint16_t mireds) { post(EV_COLOR_TEMP_MAX, true, mireds); }
 void app_task_post_status(uint8_t status) { post(EV_STATUS, true, status); }
 void app_task_post_identify(bool active) { post(EV_IDENTIFY, true, active); }
 
 static void dispatch(const app_event_t *ev)
 {
+    /* Physical color temperature limits arrive as separate reports. */
+    static uint16_t ct_min, ct_max;
+
     switch (ev->type) {
     case EV_LEVEL:
         switch_app_on_level(now_ms(), ev->valid, ev->value);
         break;
     case EV_ONOFF:
         switch_app_on_onoff(ev->value);
+        break;
+    case EV_COLOR_TEMP:
+        switch_app_on_color_temp(now_ms(), ev->valid, ev->value);
+        break;
+    case EV_COLOR_TEMP_MIN:
+        ct_min = ev->value;
+        switch_app_on_color_temp_range(ct_min, ct_max);
+        break;
+    case EV_COLOR_TEMP_MAX:
+        ct_max = ev->value;
+        switch_app_on_color_temp_range(ct_min, ct_max);
         break;
     case EV_STATUS:
         switch_app_on_status(ev->value);

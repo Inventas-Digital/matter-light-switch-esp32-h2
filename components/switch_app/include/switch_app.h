@@ -25,7 +25,8 @@ typedef enum {
     SWITCH_LINK_OFFLINE = 4,
 } switch_link_status_t;
 
-/* Direction codes passed to hal_send_step()/hal_send_move(). */
+/* Direction codes passed to hal_send_*(). For color temperature, UP means
+ * cooler (higher Kelvin, fewer mireds). */
 #define SWITCH_DIR_UP 0
 #define SWITCH_DIR_DOWN 1
 
@@ -38,6 +39,10 @@ void switch_app_tick(uint32_t now_ms, bool up_pressed, bool down_pressed);
 void switch_app_on_level(uint32_t now_ms, bool valid, uint8_t level);
 /* OnOff attribute report from a bound light. */
 void switch_app_on_onoff(bool on);
+/* ColorControl ColorTemperatureMireds report; valid=false if unsupported. */
+void switch_app_on_color_temp(uint32_t now_ms, bool valid, uint16_t mireds);
+/* ColorControl ColorTempPhysicalMin/MaxMireds; 0 = not (yet) known. */
+void switch_app_on_color_temp_range(uint16_t min_mireds, uint16_t max_mireds);
 void switch_app_on_status(uint8_t status);
 void switch_app_set_identify(bool active);
 
@@ -48,6 +53,9 @@ int32_t hal_i2c_write(uint8_t addr, const uint8_t *data, size_t len);
 void hal_send_step(uint8_t dir, uint8_t step_size, uint16_t transition_ds);
 void hal_send_move(uint8_t dir, uint8_t rate);
 void hal_send_stop(void);
+void hal_send_ct_step(uint8_t dir, uint8_t step_mireds, uint16_t transition_ds);
+void hal_send_ct_move(uint8_t dir, uint8_t rate_mireds_per_s);
+void hal_send_ct_stop(void);
 void hal_factory_reset(void);
 void hal_log(const char *msg, size_t len);
 void hal_abort(const char *msg, size_t len) __attribute__((noreturn));

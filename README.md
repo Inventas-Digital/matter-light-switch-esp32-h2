@@ -21,18 +21,31 @@ on a SparkFun Micro OLED (SSD1306, 64x48, LCD-22495).
 ```
 
 * **Matter stack**: [esp-matter](https://github.com/espressif/esp-matter) (C++). The
-  switch is a Dimmer Switch device (OnOff + LevelControl clients, Binding server).
+  switch is a Color Dimmer Switch device (OnOff, LevelControl and ColorControl
+  clients, Binding server).
 * **Application logic in Rust** (`no_std`, stable toolchain, target
   `riscv32imac-unknown-none-elf`), built by cargo from CMake and linked as a static
   library. The FFI contract is in `components/switch_app/include/switch_app.h`.
-* **Commands** go to every entry in the switch's binding table (unicast or group):
-  * short press: `StepWithOnOff` ±25 (≈10 %)
-  * hold: `MoveWithOnOff` at 100 units/s, then `StopWithOnOff` on release
-* **Subscription**: for every bound light the switch subscribes to `OnOff` and
-  `CurrentLevel` (min interval 0 s, max 60 s, auto-resubscribe). It rebuilds the
+* **Two modes**, toggled by **double-clicking** either button:
+  * *Brightness* (LevelControl):
+    * click: `StepWithOnOff` ±25 (≈10 %)
+    * hold: `MoveWithOnOff` at 100 units/s, then `StopWithOnOff` on release
+  * *White* (ColorControl color temperature; Up = cooler, Down = warmer):
+    * click: `StepColorTemperature` by 1/10 of the bulb's physical range
+    * hold: `MoveColorTemperature` across the full range in ~2.5 s, then
+      `StopMoveStep` on release
+
+  Commands go to every entry in the switch's binding table (unicast or group).
+  A single click is sent after a 300 ms double-click window.
+* **Subscription**: for every bound light the switch subscribes to `OnOff`,
+  `CurrentLevel`, `ColorTemperatureMireds` and `ColorTempPhysicalMin/MaxMireds`
+  (min interval 0 s, max 60 s, auto-resubscribe). Lights without color
+  temperature support show `--` in White mode. It rebuilds the
   subscriptions when the bindings change, and retries failed ones every 15 s.
-* **Display**: link status (`Pair me`, `No bind`, `Linking`, `Online`, `Offline`),
-  brightness in %, `OFF`, and a bar. The display inverts and blinks while
+* **Display**: the header shows the link status (`Pair me`, `No bind`, `Linking`,
+  `Offline`), or the mode (`Bright` / `White`) when online. Below it:
+  * brightness in % or `OFF`, with a brightness bar
+  * in White mode: color temperature in Kelvin, with a warm→cool bar The display inverts and blinks while
   Identify is active. While a button is held, it estimates the level locally and
   re-anchors on every report from the light.
 * **Factory reset**: hold both buttons for 5 s. The display counts down.
