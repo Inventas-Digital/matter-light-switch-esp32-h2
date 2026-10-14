@@ -1,0 +1,126 @@
+# Matter dimmer switch (ESP32-H2, Matter over Thread)
+
+A battery-switch prototype that controls a Matter light directly through
+**bindings** and shows the light's brightness, obtained via a **subscription**,
+on a SparkFun Micro OLED (SSD1306, 64x48, LCD-22495).
+
+```
+ ┌──────────── ESP32-H2 ───────────────────────────────────────────┐
+ │ main/ (C/C++)                    components/switch_app/rust/    │
+ │  app_main.cpp   esp-matter node  ┌───────────────────────────┐  │
+ │                 Dimmer Switch ep1│ app.rs     state machine  │  │
+ │  matter_glue.cpp  commands  ◄────┤ buttons.rs debounce/hold  │  │
+ │                   subscriptions ─► display.rs 64x48 layout    │  │
+ │  app_task.c     GPIO, I2C, queue ┤ ffi.rs     C ABI, SSD1306 │  │
+ │                                  └───────────────────────────┘  │
+ └─────────────────────────────────────────────────────────────────┘
+         │ Thread (802.15.4)                      ▲ BLE (commissioning)
+   ┌─────┴─────┐       ┌────────────────────────┐ │
+   │ KAJPLATS  │◄─────►│ PC: otbr-agent + nRF52840 RCP, chip-tool │
+   └───────────┘       └────────────────────────┘
+```
+
+* **Matter stack**: [esp-matter](https://github.com/espressif/esp-matter) (C++). The
+  switch is a Dimmer Switch device (OnOff + LevelControl clients, Binding server).
+* **Application logic in Rust** (`no_std`, stable toolchain, target
+  `riscv32imac-unknown-none-elf`), built by cargo from CMake and linked as a static
+  library. The FFI contract is in `components/switch_app/include/switch_app.h`.
+* **Commands** go to every entry in the switch's binding table (unicast or group):
+  * short press: `StepWithOnOff` ±25 (≈10 %)
+  * hold: `MoveWithOnOff` at 100 units/s, then `StopWithOnOff` on release
+* **Subscription**: for every bound light the switch subscribes to `OnOff` and
+  `CurrentLevel` (min interval 0 s, max 60 s, auto-resubscribe). It rebuilds the
+  subscriptions when the bindings change, and retries failed ones every 15 s.
+* **Display**: link status (`Pair me`, `No bind`, `Linking`, `Online`, `Offline`),
+  brightness in %, `OFF`, and a bar. The display inverts and blinks while
+  Identify is active. While a button is held, it estimates the level locally and
+  re-anchors on every report from the light.
+* **Factory reset**: hold both buttons for 5 s. The display counts down.
+
+## Hardware
+
+| Function        | ESP32-H2 GPIO | Notes                                   |
+|-----------------|---------------|-----------------------------------------|
+| Up button       | 10            | to GND, internal pull-up                |
+| Down button     | 11            | to GND, internal pull-up                |
+| OLED SDA        | 12            | Qwiic blue                              |
+| OLED SCL        | 22            | Qwiic yellow                            |
+| OLED 3V3 / GND  | 3V3 / GND     | Qwiic red / black                       |
+
+These pins avoid the strapping pins (2, 3, 8, 9, 25), USB (26, 27) and UART0
+(23, 24). All pins and the OLED address (default `0x3D`) can be changed under
+`idf.py menuconfig` → *Dimmer switch*.
+
+## Toolchain (already set up on this machine)
+
+| What | Where |
+|---|---|
+| ESP-IDF v6.0.2 (recommended by esp-matter) | `~/.espressif/v6.0.2/esp-idf` (installed with `eim`) |
+| esp-matter + connectedhomeip | `~/esp/esp-matter` |
+| OpenThread RCP firmware (flashed on the dongle) | `~/esp/ot-nrf528xx/build/bin/ot-rcp.zip` |
+| otbr-agent / ot-ctl (user-space build) | `~/esp/ot-br-posix/build` |
+| nrfutil | `~/.local/bin/nrfutil` |
+| chip-tool | snap |
+
+Note: esp-matter's `install.sh` bootstrap fails while building `pycairo` for the
+Matter host Python tools, because `libcairo2-dev` is not installed. Those tools
+are not needed for the firmware. The firmware's Python requirements were then
+installed with `./install.sh --no-bootstrap --no-host-tool`.
+
+## Build & flash
+
+```sh
+source tools/env.sh            # IDF v6.0.2 + esp-matter environment
+idf.py set-target esp32h2      # first time only
+idf.py build
+idf.py -p /dev/ttyACM1 flash monitor   # the dongle is usually ttyACM0
+```
+
+Run the Rust unit tests on the host:
+
+```sh
+cd components/switch_app/rust && cargo test
+```
+
+## Bring-up
+
+1. **Start the Border Router** (terminal 1, keep it running):
+   ```sh
+   tools/otbr.sh start
+   ```
+2. **Form a Thread network** (first time only; OTBR keeps it in `/var/lib/thread`):
+   ```sh
+   tools/otbr.sh form
+   ```
+3. **Commission the switch** over BLE. It shows `Pair me` and uses the test
+   passcode 20202021 and discriminator 3840:
+   ```sh
+   tools/matter.sh pair-switch
+   ```
+4. **Commission the KAJPLATS bulb** with the setup code on the bulb or its box.
+   If it is already paired with another ecosystem (e.g. DIRIGERA), either open
+   a pairing window there (multi-admin) and use that code, or factory-reset the
+   bulb first.
+   ```sh
+   tools/matter.sh pair-light MT:XXXXXXXXXXXXXXXXXXX   # or the 11-digit code
+   tools/matter.sh light-endpoints                     # check the light endpoint, default 1
+   ```
+5. **Grant the switch access to the light** (ACL on the light):
+   ```sh
+   tools/matter.sh acl
+   ```
+6. **Bind the switch to the light**. The switch should go `Linking` → `Online`
+   and show the bulb's brightness:
+   ```sh
+   tools/matter.sh bind
+   ```
+
+`SWITCH_NODE`, `LIGHT_NODE` and `LIGHT_EP` can be overridden in the environment.
+
+## Debugging
+
+* Serial console: `matter help`, e.g. `matter esp factoryreset` or `matter esp diagnostics mem-dump`.
+* Logs with tag `matter_glue` show CASE sessions, subscription state and every
+  attribute report; tag `rust` shows messages from the Rust side.
+* `tools/otbr.sh ctl srp server host` lists the devices that registered with the
+  Border Router.

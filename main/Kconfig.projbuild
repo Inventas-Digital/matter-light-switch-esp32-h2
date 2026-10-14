@@ -1,0 +1,30 @@
+menu "Dimmer switch"
+
+    config SWITCH_BUTTON_UP_GPIO
+        int "Up button GPIO (active low, internal pull-up)"
+        default 10
+
+    config SWITCH_BUTTON_DOWN_GPIO
+        int "Down button GPIO (active low, internal pull-up)"
+        default 11
+
+    config SWITCH_I2C_SDA_GPIO
+        int "OLED I2C SDA GPIO"
+        default 12
+
+    config SWITCH_I2C_SCL_GPIO
+        int "OLED I2C SCL GPIO"
+        default 22
+
+    config SWITCH_OLED_I2C_ADDR
+        hex "SSD1306 I2C address"
+        default 0x3D
+        help
+            SparkFun Micro OLED (LCD-22495) uses 0x3D by default, 0x3C with the
+            address jumper changed.
+
+    config SWITCH_I2C_FREQ_HZ
+        int "I2C clock frequency"
+        default 400000
+
+endmenu
