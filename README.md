@@ -62,6 +62,17 @@ These pins avoid the strapping pins (2, 3, 8, 9, 25), USB (26, 27) and UART0
 | nrfutil | `~/.local/bin/nrfutil` |
 | chip-tool | snap |
 
+The OTBR was built with:
+
+```sh
+cd ~/esp/ot-br-posix
+cmake -S . -B build -GNinja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DOTBR_VENDOR_NAME=OpenThread -DOTBR_PRODUCT_NAME=BorderRouter \
+  -DOTBR_REST=ON -DOTBR_NAT64=OFF -DOTBR_BACKBONE_ROUTER=OFF -DOTBR_TREL=OFF -DOTBR_DBUS=OFF \
+  -DOTBR_NOTIFY_UPSTART=OFF
+ninja -C build
+```
+
 Note: esp-matter's `install.sh` bootstrap fails while building `pycairo` for the
 Matter host Python tools, because `libcairo2-dev` is not installed. Those tools
 are not needed for the firmware. The firmware's Python requirements were then
@@ -116,6 +127,22 @@ cd components/switch_app/rust && cargo test
    ```
 
 `SWITCH_NODE`, `LIGHT_NODE` and `LIGHT_EP` can be overridden in the environment.
+
+## Re-commissioning after a factory reset
+
+On Thread, a device registers its Matter name with the Border Router's SRP
+server. The name is derived from fabric + node ID and owned by a per-device key.
+If a device is wiped without unregistering, the server keeps the old entry. When
+the device is commissioned again with the same node ID, the server rejects the
+new registration: the switch logs `SRP update error: domain name or RRset is
+duplicated` and chip-tool times out with `CASE_Sigma1` retries.
+
+* The **two-button reset** on the switch unregisters first, so it is safe.
+  `matter esp factoryreset` on the console does not unregister.
+* Best practice is `tools/matter.sh unpair 1` before resetting. This removes
+  the fabric, and the device unregisters itself.
+* To clean up a stale entry: `tools/otbr.sh srp-hosts` lists the registrations,
+  `tools/otbr.sh srp-clear` drops all of them (live devices register again).
 
 ## Debugging
 

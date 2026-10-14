@@ -483,6 +483,15 @@ extern "C" void hal_send_stop(void)
 extern "C" void hal_factory_reset(void)
 {
     ESP_LOGW(TAG, "Factory reset requested from buttons");
+#if CHIP_DEVICE_CONFIG_ENABLE_THREAD_SRP_CLIENT
+    // The ESP32 platform does not unregister from the Border Router's SRP server on
+    // factory reset. The stale registration (same fabric/node name, old key) would
+    // make the server reject the device's registration after re-commissioning.
+    // Blocks up to 2 s waiting for the server; must not hold the CHIP lock.
+    if (DeviceLayer::ThreadStackMgr().ClearAllSrpHostAndServices() != CHIP_NO_ERROR) {
+        ESP_LOGW(TAG, "Failed to unregister from SRP server");
+    }
+#endif
     lock::ScopedChipStackLock lock(portMAX_DELAY);
     esp_matter::factory_reset();
 }

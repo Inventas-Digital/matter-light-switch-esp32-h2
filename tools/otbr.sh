@@ -7,6 +7,8 @@
 #   tools/otbr.sh form       # form a new Thread network (first time only)
 #   tools/otbr.sh dataset    # print the active dataset as hex (for chip-tool)
 #   tools/otbr.sh state      # print Thread role
+#   tools/otbr.sh srp-hosts  # list devices registered with the SRP server
+#   tools/otbr.sh srp-clear  # drop stale SRP registrations (after factory resets)
 #   tools/otbr.sh ctl ...    # run any ot-ctl command
 set -euo pipefail
 
@@ -48,17 +50,30 @@ form)
     ctl dataset active -x
     ;;
 dataset)
-    ctl dataset active -x | head -n1
+    # The REST API (port 8081) needs no sudo; fall back to ot-ctl.
+    curl -sf -H "Accept: text/plain" http://localhost:8081/node/dataset/active ||
+        ctl dataset active -x | head -n1
+    echo
     ;;
 state)
     ctl state
+    ;;
+srp-hosts)
+    ctl srp server host
+    ;;
+srp-clear)
+    # Drop all SRP registrations, e.g. a stale one left by a device that was
+    # factory reset without unregistering. Live devices register again on retry.
+    ctl srp server disable
+    sleep 1
+    ctl srp server enable
     ;;
 ctl)
     shift
     ctl "$@"
     ;;
 *)
-    sed -n '2,12p' "$0"
+    sed -n '2,14p' "$0"
     exit 1
     ;;
 esac
