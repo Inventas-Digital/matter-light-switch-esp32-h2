@@ -1,8 +1,8 @@
 /*
  * Matter side of the switch:
- *  - hal_send_*(): LevelControl / ColorControl commands to every bound light (via the binding table)
+ *  - matter_*(): LevelControl / ColorControl commands to every bound light (via the binding table)
  *  - subscriptions to OnOff, CurrentLevel and color temperature on every bound light,
- *    forwarded to the app task
+ *    forwarded to the Rust app
  *  - link status reporting for the display
  */
 
@@ -20,7 +20,6 @@
 
 #include <switch_app.h>
 
-#include "app_task.h"
 
 using namespace chip;
 using namespace chip::app;
@@ -195,7 +194,7 @@ private:
                      to_underlying(status.mStatus));
             if (path.mClusterId == ColorControl::Id &&
                 path.mAttributeId == ColorControl::Attributes::ColorTemperatureMireds::Id) {
-                app_task_post_color_temp(false, 0);
+                switch_app_post_color_temp(false, 0);
             }
             return;
         }
@@ -203,14 +202,14 @@ private:
             bool on;
             if (DataModel::Decode(*data, on) == CHIP_NO_ERROR) {
                 ESP_LOGI(TAG, "Light ep%u OnOff=%d", path.mEndpointId, on);
-                app_task_post_onoff(on);
+                switch_app_post_onoff(on);
             }
         } else if (path.mClusterId == LevelControl::Id &&
                    path.mAttributeId == LevelControl::Attributes::CurrentLevel::Id) {
             DataModel::Nullable<uint8_t> level;
             if (DataModel::Decode(*data, level) == CHIP_NO_ERROR) {
                 ESP_LOGI(TAG, "Light ep%u CurrentLevel=%d", path.mEndpointId, level.IsNull() ? -1 : level.Value());
-                app_task_post_level(!level.IsNull(), level.ValueOr(0));
+                switch_app_post_level(!level.IsNull(), level.ValueOr(0));
             }
         } else if (path.mClusterId == ColorControl::Id) {
             uint16_t mireds;
@@ -220,15 +219,15 @@ private:
             switch (path.mAttributeId) {
             case ColorControl::Attributes::ColorTemperatureMireds::Id:
                 ESP_LOGI(TAG, "Light ep%u ColorTemperatureMireds=%u", path.mEndpointId, mireds);
-                app_task_post_color_temp(true, mireds);
+                switch_app_post_color_temp(true, mireds);
                 break;
             case ColorControl::Attributes::ColorTempPhysicalMinMireds::Id:
                 ESP_LOGI(TAG, "Light ep%u ColorTempPhysicalMinMireds=%u", path.mEndpointId, mireds);
-                app_task_post_color_temp_min(mireds);
+                switch_app_post_color_temp_min(mireds);
                 break;
             case ColorControl::Attributes::ColorTempPhysicalMaxMireds::Id:
                 ESP_LOGI(TAG, "Light ep%u ColorTempPhysicalMaxMireds=%u", path.mEndpointId, mireds);
-                app_task_post_color_temp_max(mireds);
+                switch_app_post_color_temp_max(mireds);
                 break;
             default:
                 break;
@@ -345,7 +344,7 @@ void notify_status()
 
     if (status != g_last_status) {
         g_last_status = status;
-        app_task_post_status(status);
+        switch_app_post_status(status);
     }
 }
 
@@ -536,40 +535,40 @@ void matter_glue_start_periodic()
     DeviceLayer::SystemLayer().StartTimer(kRefreshPeriod, periodic_refresh, nullptr);
 }
 
-/* ---- hal_* functions used by Rust (called from the app task) ---- */
+/* ---- matter_* commands used by Rust (called from the Rust app thread) ---- */
 
-extern "C" void hal_send_step(uint8_t dir, uint8_t step_size, uint16_t transition_ds)
+extern "C" void matter_level_step(uint8_t dir, uint8_t step_size, uint16_t transition_ds)
 {
     send_command(LevelControl::Id, LevelControl::Commands::StepWithOnOff::Id, pack(dir, step_size, transition_ds));
 }
 
-extern "C" void hal_send_move(uint8_t dir, uint8_t rate)
+extern "C" void matter_level_move(uint8_t dir, uint8_t rate)
 {
     send_command(LevelControl::Id, LevelControl::Commands::MoveWithOnOff::Id, pack(dir, rate, 0));
 }
 
-extern "C" void hal_send_stop(void)
+extern "C" void matter_level_stop(void)
 {
     send_command(LevelControl::Id, LevelControl::Commands::StopWithOnOff::Id, 0);
 }
 
-extern "C" void hal_send_ct_step(uint8_t dir, uint8_t step_mireds, uint16_t transition_ds)
+extern "C" void matter_ct_step(uint8_t dir, uint8_t step_mireds, uint16_t transition_ds)
 {
     send_command(ColorControl::Id, ColorControl::Commands::StepColorTemperature::Id,
                  pack(dir, step_mireds, transition_ds));
 }
 
-extern "C" void hal_send_ct_move(uint8_t dir, uint8_t rate_mireds_per_s)
+extern "C" void matter_ct_move(uint8_t dir, uint8_t rate_mireds_per_s)
 {
     send_command(ColorControl::Id, ColorControl::Commands::MoveColorTemperature::Id, pack(dir, rate_mireds_per_s, 0));
 }
 
-extern "C" void hal_send_ct_stop(void)
+extern "C" void matter_ct_stop(void)
 {
     send_command(ColorControl::Id, ColorControl::Commands::StopMoveStep::Id, 0);
 }
 
-extern "C" void hal_factory_reset(void)
+extern "C" void matter_factory_reset(void)
 {
     ESP_LOGW(TAG, "Factory reset requested from buttons");
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD_SRP_CLIENT

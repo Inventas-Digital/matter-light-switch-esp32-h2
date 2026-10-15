@@ -3,7 +3,8 @@
  *
  * Endpoint 1 is a Color Dimmer Switch (OnOff/LevelControl/ColorControl clients +
  * Binding server).
- * Application logic (buttons, display) is in Rust, see components/switch_app.
+ * Application logic, buttons and display are in Rust (esp-idf-hal), see
+ * components/switch_app.
  */
 
 #include <esp_err.h>
@@ -20,7 +21,8 @@
 #include <platform/ESP32/OpenthreadLauncher.h>
 #endif
 
-#include "app_task.h"
+#include <switch_app.h>
+
 #include "matter_glue.h"
 
 static const char *TAG = "app_main";
@@ -66,9 +68,9 @@ static esp_err_t app_identification_cb(identification::callback_type_t type, uin
 {
     ESP_LOGI(TAG, "Identify: type %u, effect %u", type, effect_id);
     if (type == identification::START) {
-        app_task_post_identify(true);
+        switch_app_post_identify(true);
     } else if (type == identification::STOP) {
-        app_task_post_identify(false);
+        switch_app_post_identify(false);
     }
     return ESP_OK;
 }
@@ -84,7 +86,15 @@ extern "C" void app_main()
 {
     ESP_ERROR_CHECK(nvs_flash_init());
 
-    app_task_start();
+    switch_app_config_t app_config = {
+        .button_up_gpio = CONFIG_SWITCH_BUTTON_UP_GPIO,
+        .button_down_gpio = CONFIG_SWITCH_BUTTON_DOWN_GPIO,
+        .i2c_sda_gpio = CONFIG_SWITCH_I2C_SDA_GPIO,
+        .i2c_scl_gpio = CONFIG_SWITCH_I2C_SCL_GPIO,
+        .i2c_freq_hz = CONFIG_SWITCH_I2C_FREQ_HZ,
+        .oled_addr = CONFIG_SWITCH_OLED_I2C_ADDR,
+    };
+    ABORT_APP_ON_FAILURE(switch_app_start(&app_config), ESP_LOGE(TAG, "Failed to start switch app"));
 
     node::config_t node_config;
     node_t *node = node::create(&node_config, app_attribute_update_cb, app_identification_cb);

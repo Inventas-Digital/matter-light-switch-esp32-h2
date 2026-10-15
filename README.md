@@ -5,15 +5,17 @@ A battery-switch prototype that controls a Matter light directly through
 on a SparkFun Micro OLED (SSD1306, 64x48, LCD-22495).
 
 ```
- ┌──────────── ESP32-H2 ───────────────────────────────────────────┐
- │ main/ (C/C++)                    components/switch_app/rust/    │
- │  app_main.cpp   esp-matter node  ┌───────────────────────────┐  │
- │                 Dimmer Switch ep1│ app.rs     state machine  │  │
- │  matter_glue.cpp  commands  ◄────┤ buttons.rs debounce/hold  │  │
- │                   subscriptions ─► display.rs 64x48 layout    │  │
- │  app_task.c     GPIO, I2C, queue ┤ ffi.rs     C ABI, SSD1306 │  │
- │                                  └───────────────────────────┘  │
- └─────────────────────────────────────────────────────────────────┘
+ ┌──────────── ESP32-H2 ────────────────────────────────────────────────┐
+ │ main/ (C++)                         components/switch_app/rust/      │
+ │  app_main.cpp   esp-matter node     ┌──────────────────────────────┐ │
+ │                 Color Dimmer Sw ep1 │ firmware.rs  app thread,     │ │
+ │  matter_glue.cpp  matter_*() ◄──────┤   GPIO + I2C (esp-idf-hal),  │ │
+ │                   commands          │   SSD1306, event queue       │ │
+ │                   subscriptions ───►│ app.rs      state machine    │ │
+ │                   switch_app_post_*()│ buttons.rs  click/hold      │ │
+ │                                     │ display.rs  64x48 layout     │ │
+ │                                     └──────────────────────────────┘ │
+ └──────────────────────────────────────────────────────────────────────┘
          │ Thread (802.15.4)                      ▲ BLE (commissioning)
    ┌─────┴─────┐       ┌────────────────────────┐ │
    │ KAJPLATS  │◄─────►│ PC: otbr-agent + nRF52840 RCP, chip-tool │
@@ -23,9 +25,17 @@ on a SparkFun Micro OLED (SSD1306, 64x48, LCD-22495).
 * **Matter stack**: [esp-matter](https://github.com/espressif/esp-matter) (C++). The
   switch is a Color Dimmer Switch device (OnOff, LevelControl and ColorControl
   clients, Binding server).
-* **Application logic in Rust** (`no_std`, stable toolchain, target
-  `riscv32imac-unknown-none-elf`), built by cargo from CMake and linked as a static
-  library. The FFI contract is in `components/switch_app/include/switch_app.h`.
+* **Application in Rust** on top of ESP-IDF: Rust `std` (target
+  `riscv32imac-esp-espidf`), [esp-idf-hal](https://github.com/esp-rs/esp-idf) for
+  GPIO/I2C and esp-idf-svc for logging. The crate is an ESP-IDF component, built
+  CMake-first like the `cmake` variant of
+  [esp-idf-template](https://github.com/esp-rs/esp-idf-template): esp-idf-sys
+  generates bindings for this exact IDF build instead of building IDF itself.
+  * Rust runs its own thread. It owns the buttons, the OLED and the app state.
+  * The C++ Matter layer starts it with `switch_app_start()` and posts light
+    reports with the thread-safe `switch_app_post_*()` functions.
+  * Rust sends commands through the `matter_*()` functions in `matter_glue.cpp`.
+  * The FFI contract is in `components/switch_app/include/switch_app.h`.
 * **Two modes**, toggled by **double-clicking** either button:
   * *Brightness* (LevelControl):
     * click: `StepWithOnOff` ±25 (≈10 %)
@@ -74,6 +84,7 @@ These pins avoid the strapping pins (2, 3, 8, 9, 25), USB (26, 27) and UART0
 | otbr-agent / ot-ctl (user-space build) | `~/esp/ot-br-posix/build` |
 | nrfutil | `~/.local/bin/nrfutil` |
 | chip-tool | snap |
+| Rust nightly + `rust-src` (for `-Zbuild-std`; pinned by `rust-toolchain.toml`) | rustup |
 
 The OTBR was built with:
 
@@ -100,7 +111,19 @@ idf.py build
 idf.py -p /dev/ttyACM1 flash monitor   # the dongle is usually ttyACM0
 ```
 
-Run the Rust unit tests on the host:
+The first build compiles Rust std from source and generates the esp-idf-sys
+bindings, which takes several minutes. Whenever CMake reconfigures, cargo starts
+from a clean state: esp-idf-sys does not notice changes to the component list.
+
+`components/switch_app/rust/patches/esp-idf-sys` is a patched copy of
+esp-idf-sys 0.38.1. It works around a build failure with ESP-IDF 6; see the
+README in that directory.
+
+The partition table uses a single 3.8 MB app partition and no OTA slots. Matter
+plus Rust std does not fit in the two 1.9 MB OTA slots of a 4 MB flash, and OTA
+is disabled anyway.
+
+Run the Rust unit tests on the host (the hardware-independent modules):
 
 ```sh
 cd components/switch_app/rust && cargo test
@@ -161,6 +184,6 @@ duplicated` and chip-tool times out with `CASE_Sigma1` retries.
 
 * Serial console: `matter help`, e.g. `matter esp factoryreset` or `matter esp diagnostics mem-dump`.
 * Logs with tag `matter_glue` show CASE sessions, subscription state and every
-  attribute report; tag `rust` shows messages from the Rust side.
+  attribute report; tags `switch_app::*` show messages from the Rust side.
 * `tools/otbr.sh ctl srp server host` lists the devices that registered with the
   Border Router.

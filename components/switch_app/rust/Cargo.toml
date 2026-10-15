@@ -10,8 +10,15 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 embedded-graphics = "0.8"
-embedded-hal = "1.0"
+
+[target.'cfg(target_os = "espidf")'.dependencies]
+log = "0.4"
 ssd1306 = "0.10"
+# Re-exports esp-idf-hal (`hal`) and esp-idf-sys (`sys`). No `binstart`: app_main is in C++.
+esp-idf-svc = { version = "0.53", default-features = false, features = ["std", "native"] }
+
+[build-dependencies]
+embuild = { version = "0.33.5", features = ["espidf"] }
 
 [profile.release]
 opt-level = "s"
@@ -21,4 +28,9 @@ panic = "abort"
 debug = true
 
 [profile.dev]
-panic = "abort"
+debug = true
+opt-level = "z"
+
+# Works around an esp-idf-sys 0.38.1 build failure with ESP-IDF 6 (see patches/README.md).
+[patch.crates-io]
+esp-idf-sys = { path = "patches/esp-idf-sys" }
